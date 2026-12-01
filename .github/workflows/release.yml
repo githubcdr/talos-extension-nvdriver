@@ -287,6 +287,12 @@ jobs:
           \`\`\`
           EOF
 
+          PRERELEASE_FLAG=()
+          if [[ "${GITHUB_REF_NAME}" =~ -(alpha|beta|rc) ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
+
           gh release create "${GITHUB_REF_NAME}" \
+            "${PRERELEASE_FLAG[@]}" \
             --title "${GITHUB_REF_NAME}" \
             --notes-file /tmp/release-notes.md
