@@ -120,14 +120,27 @@ RUN set -eux; \
         patch -p1 < "$p"; \
       done; \
     fi; \
+    # Disable DWARF/BTF debug info and auto-signing in the builder: genksyms
+    # computes Module.symvers CRCs from C prototypes, not DWARF/BTF, and
+    # vermagic is unchanged. This cuts build time and disk usage dramatically.
+    scripts/config --disable CONFIG_DEBUG_INFO; \
+    scripts/config --disable CONFIG_DEBUG_INFO_DWARF5; \
+    scripts/config --disable CONFIG_DEBUG_INFO_BTF; \
+    scripts/config --disable CONFIG_DEBUG_INFO_BTF_MODULES; \
+    scripts/config --disable CONFIG_MODULE_SIG_ALL; \
+    scripts/config --enable CONFIG_DEBUG_INFO_NONE; \
+    make LLVM=1 ARCH="${KARCH}" olddefconfig; \
     if [ "${KERNEL_BUILD_MODE}" = "full" ]; then \
-      make LLVM=1 ARCH="${KARCH}" olddefconfig; \
-      make LLVM=1 ARCH="${KARCH}" -j"$(nproc)" vmlinux modules; \
+      # Build only vmlinux + modules_prepare (skip thousands of unrelated
+      # in-tree .ko modules). Every subsystem nvdriver imports (PCI, ACPI,
+      # DMA_SHARED_BUFFER, I2C, HWMON, DRM) is built into vmlinux (=y) in Talos,
+      # so vmlinux.symvers provides all required CONFIG_MODVERSIONS CRCs.
+      make LLVM=1 ARCH="${KARCH}" -j"$(nproc)" vmlinux modules_prepare; \
+      if [ ! -f Module.symvers ] && [ -f vmlinux.symvers ]; then \
+        cp -v vmlinux.symvers Module.symvers; \
+      fi; \
     else \
-      # Fast local/CI mode: prepare headers, scripts, and modpost without full vmlinux build.
-      scripts/config --disable CONFIG_DEBUG_INFO_BTF_MODULES; \
-      scripts/config --disable CONFIG_MODULE_SIG_ALL; \
-      make LLVM=1 ARCH="${KARCH}" olddefconfig; \
+      # Fast local/CI smoke mode: prepare headers, scripts, and modpost only.
       make LLVM=1 ARCH="${KARCH}" -j"$(nproc)" modules_prepare; \
     fi
 
@@ -148,8 +161,13 @@ RUN set -eux; \
     git fetch --depth 1 origin "${NVDRIVER_REF}"; \
     git checkout FETCH_HEAD
 
-# 1. Build the #![no_std] Rust core static object (nv-rust.o_binary) in its own
-#    cached layer before C kernel-shim patches.
+COPY patches/ /patches/
+RUN set -eux; \
+    for p in $(find /patches -type f -name '*.patch' | sort); do \
+      patch -p1 < "$p"; \
+    done
+
+# 1. Build the #![no_std] Rust core static object (nv-rust.o_binary)
 RUN set -eux; \
     case "${TARGETARCH}" in \
       amd64) KARCH=x86_64 ;; \
@@ -161,12 +179,6 @@ RUN set -eux; \
       RUSTC="$(command -v rustc)" \
       LD=ld.lld \
       OBJCOPY=llvm-objcopy
-
-COPY patches/ /patches/
-RUN set -eux; \
-    for p in $(find /patches -type f -name '*.patch' | sort); do \
-      patch -p1 < "$p"; \
-    done
 
 RUN set -eux; \
     case "${TARGETARCH}" in \

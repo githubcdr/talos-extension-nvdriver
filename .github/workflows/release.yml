@@ -26,7 +26,7 @@ on:
         required: true
         default: "71baab8e528ed630fa46049f1df246aac608145c"
       kernel_build_mode:
-        description: "Kernel build mode (full = Module.symvers CRCs for live Talos; modules_prepare = fast CI smoke test)"
+        description: "Kernel build mode (full = vmlinux Module.symvers CRCs for live Talos; modules_prepare = fast CI smoke test)"
         required: true
         type: choice
         default: "full"
@@ -56,7 +56,7 @@ permissions:
 
 jobs:
   prepare:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       image_name: ${{ steps.meta.outputs.image_name }}
       extension_version: ${{ steps.meta.outputs.extension_version }}
@@ -124,10 +124,10 @@ jobs:
         include:
           - arch: amd64
             platform: linux/amd64
-            runner: ubuntu-latest
+            runner: ubuntu-26.04
           - arch: arm64
             platform: linux/arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout repository
@@ -140,18 +140,32 @@ jobs:
           df -h
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GHCR
         if: needs.prepare.outputs.should_push == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Configure BuildKit cache
+        id: cache
+        shell: bash
+        run: |
+          if [ "${{ needs.prepare.outputs.should_push }}" = "true" ]; then
+            CACHE_REF="${{ needs.prepare.outputs.image_name }}:buildcache-${{ matrix.arch }}-${{ needs.prepare.outputs.kernel_build_mode }}"
+            echo "from=type=registry,ref=${CACHE_REF}" >> "${GITHUB_OUTPUT}"
+            echo "to=type=registry,ref=${CACHE_REF},mode=max" >> "${GITHUB_OUTPUT}"
+          else
+            SCOPE="nvdriver-${{ matrix.arch }}-${{ needs.prepare.outputs.kernel_build_mode }}"
+            echo "from=type=gha,scope=${SCOPE}" >> "${GITHUB_OUTPUT}"
+            echo "to=type=gha,mode=max,scope=${SCOPE}" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Build and export extension rootfs for validation
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: ${{ matrix.platform }}
@@ -165,8 +179,8 @@ jobs:
             BUILD_BRIDGES=${{ needs.prepare.outputs.build_bridges }}
             EXTENSION_VERSION=${{ needs.prepare.outputs.extension_version }}
           outputs: type=local,dest=_out/rootfs-export
-          cache-from: type=gha,scope=nvdriver-${{ matrix.arch }}-${{ needs.prepare.outputs.kernel_build_mode }}
-          cache-to: type=gha,mode=max,scope=nvdriver-${{ matrix.arch }}-${{ needs.prepare.outputs.kernel_build_mode }}
+          cache-from: ${{ steps.cache.outputs.from }}
+          cache-to: ${{ steps.cache.outputs.to }}
 
       - name: Validate extension layout and kernel modules
         run: |
@@ -176,7 +190,7 @@ jobs:
       - name: Push per-arch image by digest
         if: needs.prepare.outputs.should_push == 'true'
         id: build_push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: ${{ matrix.platform }}
@@ -190,7 +204,7 @@ jobs:
             BUILD_BRIDGES=${{ needs.prepare.outputs.build_bridges }}
             EXTENSION_VERSION=${{ needs.prepare.outputs.extension_version }}
           outputs: type=image,name=${{ needs.prepare.outputs.image_name }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=nvdriver-${{ matrix.arch }}-${{ needs.prepare.outputs.kernel_build_mode }}
+          cache-from: ${{ steps.cache.outputs.from }}
 
       - name: Export image digest artifact
         if: needs.prepare.outputs.should_push == 'true'
@@ -201,7 +215,7 @@ jobs:
 
       - name: Upload digest artifact
         if: needs.prepare.outputs.should_push == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: digests-${{ matrix.arch }}
           path: /tmp/digests/*
@@ -213,24 +227,24 @@ jobs:
       - prepare
       - build
     if: needs.prepare.outputs.should_push == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Download digest artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: /tmp/digests
           pattern: digests-*
           merge-multiple: true
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Create and push multi-arch manifest list
         id: manifest

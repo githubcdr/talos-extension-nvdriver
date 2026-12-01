@@ -1,0 +1,17 @@
+--- a/src/nvidia/kernel/lib.rs
++++ b/src/nvidia/kernel/lib.rs
+@@ -342,8 +342,14 @@ pub extern "C" fn nv_rs_software_manager_init() -> i32 {
+     hypervisor::BuildProduct::current()
+         .map_err(|_| -95)
+         .and_then(|product| {
++            #[cfg(target_arch = "x86_64")]
+             let hypervisor_type =
+                 nv_rs_core::hypervisor::detect_current_x86(product.is_vgx_hyper());
++            #[cfg(not(target_arch = "x86_64"))]
++            let hypervisor_type = {
++                let _ = product;
++                nv_rs_core::hypervisor::HypervisorType::Unknown
++            };
+             software_manager::initialize(hypervisor_type)
+         })
+         .and_then(|()| runtime_threads::initialize())
