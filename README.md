@@ -120,3 +120,13 @@ talosctl -n <node-ip> ls -l /dev/nvidia*
 # Check native Linux hwmon telemetry exposed by nvdriver
 talosctl -n <node-ip> ls /sys/class/hwmon
 ```
+
+---
+
+## Multi-Arch CI & Releases
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) builds native `linux/amd64` (`ubuntu-latest`) and `linux/arm64` (`ubuntu-24.04-arm`) images, validates each exported extension with `scripts/validate-extension.sh` and `modinfo`, and merges them into a multi-arch OCI manifest list on GHCR (`ghcr.io/githubcdr/talos-extension-nvdriver`):
+
+- **Tag push (`v*`, e.g., `git tag v0.1.0-v1.14.5 && git push origin v0.1.0-v1.14.5`):** Builds with `KERNEL_BUILD_MODE=full` (with `Module.symvers` CRCs), pushes the multi-arch image to GHCR, and creates a GitHub Release.
+- **Manual trigger (`workflow_dispatch`):** Lets you override `talos_version`, `talos_pkgs_ref`, `linux_version`, `nvdriver_ref`, `kernel_build_mode`, and `push_image`.
+- **Pull requests:** Runs a fast `KERNEL_BUILD_MODE=modules_prepare` validation build on both architectures without pushing.

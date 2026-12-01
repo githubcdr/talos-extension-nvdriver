@@ -1,0 +1,292 @@
+name: Build and Release Multi-Arch Extension
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      talos_version:
+        description: "Target Talos version (used in extension tag/metadata)"
+        required: true
+        default: "v1.14.5"
+      talos_pkgs_ref:
+        description: "siderolabs/pkgs git ref (branch, tag, or commit SHA)"
+        required: true
+        default: "f4bda77"
+      linux_version:
+        description: "Linux kernel version matching siderolabs/pkgs (leave empty to auto-detect)"
+        required: false
+        default: "6.18.58"
+      nvdriver_ref:
+        description: "QuixiAI/nvdriver git ref or commit SHA"
+        required: true
+        default: "71baab8e528ed630fa46049f1df246aac608145c"
+      kernel_build_mode:
+        description: "Kernel build mode (full = Module.symvers CRCs for live Talos; modules_prepare = fast CI smoke test)"
+        required: true
+        type: choice
+        default: "full"
+        options:
+          - full
+          - modules_prepare
+      build_bridges:
+        description: "Build UVM and modeset bridge modules (1 = yes, 0 = no)"
+        required: true
+        default: "1"
+      push_image:
+        description: "Push multi-arch OCI image to GHCR"
+        required: true
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      image_name: ${{ steps.meta.outputs.image_name }}
+      extension_version: ${{ steps.meta.outputs.extension_version }}
+      talos_version: ${{ steps.meta.outputs.talos_version }}
+      talos_pkgs_ref: ${{ steps.meta.outputs.talos_pkgs_ref }}
+      linux_version: ${{ steps.meta.outputs.linux_version }}
+      nvdriver_ref: ${{ steps.meta.outputs.nvdriver_ref }}
+      kernel_build_mode: ${{ steps.meta.outputs.kernel_build_mode }}
+      build_bridges: ${{ steps.meta.outputs.build_bridges }}
+      should_push: ${{ steps.meta.outputs.should_push }}
+      tags: ${{ steps.meta.outputs.tags }}
+    steps:
+      - name: Resolve build parameters
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE_NAME="$(echo "${REGISTRY}/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          TALOS_VERSION="${{ inputs.talos_version || 'v1.14.5' }}"
+          TALOS_PKGS_REF="${{ inputs.talos_pkgs_ref || 'f4bda77' }}"
+          LINUX_VERSION="${{ inputs.linux_version || '6.18.58' }}"
+          NVDRIVER_REF="${{ inputs.nvdriver_ref || '71baab8e528ed630fa46049f1df246aac608145c' }}"
+          BUILD_BRIDGES="${{ inputs.build_bridges || '1' }}"
+
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            KERNEL_BUILD_MODE="modules_prepare"
+            SHOULD_PUSH="false"
+            EXT_VERSION="0.1.0-pr${{ github.event.pull_request.number }}"
+            TAGS=""
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            KERNEL_BUILD_MODE="full"
+            SHOULD_PUSH="true"
+            TAG_NAME="${GITHUB_REF_NAME}"
+            EXT_VERSION="${TAG_NAME#v}"
+            if [[ "${TAG_NAME}" == *-* ]]; then
+              TAGS="${IMAGE_NAME}:${TAG_NAME}"
+            else
+              TAGS="${IMAGE_NAME}:${TAG_NAME},${IMAGE_NAME}:latest"
+            fi
+          else
+            KERNEL_BUILD_MODE="${{ inputs.kernel_build_mode || 'full' }}"
+            SHOULD_PUSH="${{ inputs.push_image }}"
+            EXT_VERSION="0.1.0-${TALOS_VERSION}"
+            TAGS="${IMAGE_NAME}:${EXT_VERSION}"
+          fi
+
+          {
+            echo "image_name=${IMAGE_NAME}"
+            echo "extension_version=${EXT_VERSION}"
+            echo "talos_version=${TALOS_VERSION}"
+            echo "talos_pkgs_ref=${TALOS_PKGS_REF}"
+            echo "linux_version=${LINUX_VERSION}"
+            echo "nvdriver_ref=${NVDRIVER_REF}"
+            echo "kernel_build_mode=${KERNEL_BUILD_MODE}"
+            echo "build_bridges=${BUILD_BRIDGES}"
+            echo "should_push=${SHOULD_PUSH}"
+            echo "tags=${TAGS}"
+          } >> "${GITHUB_OUTPUT}"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space for full kernel build
+        if: needs.prepare.outputs.kernel_build_mode == 'full'
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: needs.prepare.outputs.should_push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and export extension rootfs for validation
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          sbom: false
+          build-args: |
+            TALOS_PKGS_REF=${{ needs.prepare.outputs.talos_pkgs_ref }}
+            LINUX_VERSION=${{ needs.prepare.outputs.linux_version }}
+            NVDRIVER_REF=${{ needs.prepare.outputs.nvdriver_ref }}
+            KERNEL_BUILD_MODE=${{ needs.prepare.outputs.kernel_build_mode }}
+            BUILD_BRIDGES=${{ needs.prepare.outputs.build_bridges }}
+            EXTENSION_VERSION=${{ needs.prepare.outputs.extension_version }}
+          outputs: type=local,dest=_out/rootfs-export
+          cache-from: type=gha,scope=nvdriver-${{ matrix.arch }}-${{ needs.prepare.outputs.kernel_build_mode }}
+          cache-to: type=gha,mode=max,scope=nvdriver-${{ matrix.arch }}-${{ needs.prepare.outputs.kernel_build_mode }}
+
+      - name: Validate extension layout and kernel modules
+        run: |
+          ./scripts/validate-extension.sh _out/rootfs-export
+          PATH="/usr/sbin:/sbin:${PATH}" find _out/rootfs-export/rootfs/usr/lib/modules -name '*.ko' -exec modinfo {} \;
+
+      - name: Push per-arch image by digest
+        if: needs.prepare.outputs.should_push == 'true'
+        id: build_push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          sbom: false
+          build-args: |
+            TALOS_PKGS_REF=${{ needs.prepare.outputs.talos_pkgs_ref }}
+            LINUX_VERSION=${{ needs.prepare.outputs.linux_version }}
+            NVDRIVER_REF=${{ needs.prepare.outputs.nvdriver_ref }}
+            KERNEL_BUILD_MODE=${{ needs.prepare.outputs.kernel_build_mode }}
+            BUILD_BRIDGES=${{ needs.prepare.outputs.build_bridges }}
+            EXTENSION_VERSION=${{ needs.prepare.outputs.extension_version }}
+          outputs: type=image,name=${{ needs.prepare.outputs.image_name }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=nvdriver-${{ matrix.arch }}-${{ needs.prepare.outputs.kernel_build_mode }}
+
+      - name: Export image digest artifact
+        if: needs.prepare.outputs.should_push == 'true'
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build_push.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload digest artifact
+        if: needs.prepare.outputs.should_push == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    needs:
+      - prepare
+      - build
+    if: needs.prepare.outputs.should_push == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download digest artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Create and push multi-arch manifest list
+        id: manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE_NAME="${{ needs.prepare.outputs.image_name }}"
+          IFS=',' read -ra TAG_LIST <<< "${{ needs.prepare.outputs.tags }}"
+
+          TAG_ARGS=()
+          for t in "${TAG_LIST[@]}"; do
+            TAG_ARGS+=(-t "${t}")
+          done
+
+          DIGEST_REFS=()
+          for f in /tmp/digests/*; do
+            DIGEST_REFS+=("${IMAGE_NAME}@sha256:$(basename "$f")")
+          done
+
+          docker buildx imagetools create "${TAG_ARGS[@]}" "${DIGEST_REFS[@]}"
+          docker buildx imagetools inspect "${TAG_LIST[0]}"
+
+          PRIMARY_TAG="${TAG_LIST[0]}"
+          MANIFEST_DIGEST="$(docker buildx imagetools inspect "${PRIMARY_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          echo "primary_tag=${PRIMARY_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "manifest_digest=${MANIFEST_DIGEST}" >> "${GITHUB_OUTPUT}"
+
+      - name: Create GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PRIMARY_TAG="${{ steps.manifest.outputs.primary_tag }}"
+          MANIFEST_DIGEST="${{ steps.manifest.outputs.manifest_digest }}"
+          cat <<EOF > /tmp/release-notes.md
+          ## Talos System Extension: QuixiAI/nvdriver (\`${GITHUB_REF_NAME}\`)
+
+          - **Multi-arch OCI Image (`linux/amd64`, `linux/arm64`):** \`${PRIMARY_TAG}\`
+          - **Digest:** \`${MANIFEST_DIGEST}\`
+          - **Talos Version:** \`${{ needs.prepare.outputs.talos_version }}\` (\`siderolabs/pkgs\` \`${{ needs.prepare.outputs.talos_pkgs_ref }}\`)
+          - **Linux Kernel:** \`${{ needs.prepare.outputs.linux_version }}-talos\`
+          - **nvdriver Commit:** \`${{ needs.prepare.outputs.nvdriver_ref }}\`
+          - **Kernel Build Mode:** \`${{ needs.prepare.outputs.kernel_build_mode }}\`
+
+          ### Usage with Talos \`imager\`
+
+          \`\`\`bash
+          docker run --rm -t -v \$PWD/_out:/out \\
+            ghcr.io/siderolabs/imager:${{ needs.prepare.outputs.talos_version }} iso \\
+            --arch amd64 \\
+            --extra-kernel-arg module.sig_enforce=0 \\
+            --system-extension-image ${PRIMARY_TAG}
+          \`\`\`
+          EOF
+
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file /tmp/release-notes.md
