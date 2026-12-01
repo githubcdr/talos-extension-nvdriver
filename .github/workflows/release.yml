@@ -131,7 +131,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Free disk space for full kernel build
         if: needs.prepare.outputs.kernel_build_mode == 'full'
