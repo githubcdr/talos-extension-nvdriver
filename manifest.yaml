@@ -1,0 +1,12 @@
+version: v1alpha1
+metadata:
+  name: nvdriver
+  version: 0.1.0
+  author: QuixiAI / Community
+  description: |
+    This system extension provides the QuixiAI nvdriver (nvidia_rs.ko) clean-room
+    Rust Linux kernel driver for NVIDIA GPUs, along with optional UVM and modeset
+    compatibility bridge modules (nvidia_rs_uvm_bridge.ko, nvidia_rs_modeset_bridge.ko).
+  compatibility:
+    talos:
+      version: ">= v1.9.0"

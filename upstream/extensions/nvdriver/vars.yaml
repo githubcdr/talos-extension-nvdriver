@@ -1,0 +1,3 @@
+# The first part is the driver version and the second is the Talos version it is built against.
+VERSION: "{{ .NVDRIVER_VERSION }}-{{ .BUILD_ARG_ABBREV_TAG }}"
+TIER: "extra"

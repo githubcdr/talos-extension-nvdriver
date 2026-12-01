@@ -1,0 +1,133 @@
+name: nvdriver-pkg
+variant: scratch
+shell: /bin/bash
+dependencies:
+  - stage: base
+  - stage: kernel-build
+  - image: "{{ .LLVM_IMAGE }}:{{ .TOOLS_REV }}"
+  - image: "{{ .RUSTC_IMAGE }}"
+steps:
+  - sources:
+      - url: https://github.com/QuixiAI/nvdriver/archive/{{ .nvdriver_ref }}.tar.gz
+        destination: nvdriver.tar.gz
+        sha256: "{{ .nvdriver_sha256 }}"
+        sha512: "{{ .nvdriver_sha512 }}"
+      # Bare-metal libcore target required for #![no_std] Rust kernel objects
+      # ({{ if eq .ARCH "aarch64" }}aarch64-unknown-none{{ else }}x86_64-unknown-none{{ end }}).
+      # {{ if eq .ARCH "aarch64" }}
+      - url: https://static.rust-lang.org/dist/rust-std-{{ .nvdriver_rust_version }}-aarch64-unknown-none.tar.xz
+        destination: rust-std-none.tar.xz
+        sha256: "{{ .nvdriver_rust_std_arm64_sha256 }}"
+        sha512: "{{ .nvdriver_rust_std_arm64_sha512 }}"
+      # {{ else }}
+      - url: https://static.rust-lang.org/dist/rust-std-{{ .nvdriver_rust_version }}-x86_64-unknown-none.tar.xz
+        destination: rust-std-none.tar.xz
+        sha256: "{{ .nvdriver_rust_std_amd64_sha256 }}"
+        sha512: "{{ .nvdriver_rust_std_amd64_sha512 }}"
+      # {{ end }}
+    env:
+      ARCH: {{ if eq .ARCH "aarch64" }}arm64{{ else if eq .ARCH "x86_64" }}x86_64{{ else }}unsupported{{ end }}
+      LLVM: 1
+    prepare:
+      - |
+        mkdir -p /nvdriver /rust-std-none
+        tar xf nvdriver.tar.gz -C /nvdriver --strip-components=1
+        tar xf rust-std-none.tar.xz -C /rust-std-none --strip-components=1
+
+        if [ -d /pkg/patches ]; then
+          for p in $(find /pkg/patches -type f -name '*.patch' | sort); do
+            patch -p1 -d /nvdriver < "$p"
+          done
+        fi
+
+        # Install the bare-metal rust-std target into rustc's sysroot.
+        SYSROOT="$(rustc --print sysroot)"
+        /rust-std-none/install.sh --prefix="${SYSROOT}" --disable-ldconfig
+
+        mkdir -p "/rootfs/usr/lib/modules/$(cat /src/include/config/kernel.release)"
+    build:
+      - |
+        cd /nvdriver
+
+        # 1. Build the #![no_std] Rust core static object (nv-rust.o_binary)
+        make -C src/nvidia all \
+          ARCH="${ARCH}" \
+          RUSTC="$(command -v rustc)" \
+          LD=ld.lld \
+          OBJCOPY=llvm-objcopy
+
+        # 2. Build nvidia_rs.ko against Talos kernel-build (/src) with ThinLTO/LLVM
+        make -C /src M=/nvdriver/kernel-open \
+          LLVM=1 \
+          ARCH="${ARCH}" \
+          LD=ld.lld \
+          OBJDUMP=llvm-objdump \
+          -j "$(nproc)" \
+          modules
+
+        # 3. Build UVM and modeset compatibility bridge modules
+        make -C /src M=/nvdriver/kernel-open/uvm_bridge \
+          KBUILD_EXTRA_SYMBOLS=/nvdriver/kernel-open/Module.symvers \
+          LLVM=1 \
+          ARCH="${ARCH}" \
+          LD=ld.lld \
+          OBJDUMP=llvm-objdump \
+          -j "$(nproc)" \
+          modules
+
+        make -C /src M=/nvdriver/kernel-open/modeset_bridge \
+          KBUILD_EXTRA_SYMBOLS=/nvdriver/kernel-open/Module.symvers \
+          LLVM=1 \
+          ARCH="${ARCH}" \
+          LD=ld.lld \
+          OBJDUMP=llvm-objdump \
+          -j "$(nproc)" \
+          modules
+    install:
+      - |
+        KREL="$(cat /src/include/config/kernel.release)"
+        mkdir -p "/rootfs/usr/lib/modules/${KREL}"
+
+        # modules_install signs each .ko with /src/certs/signing_key.pem when
+        # CONFIG_MODULE_SIG_ALL=y (default in Talos kernel-build).
+        make -C /src M=/nvdriver/kernel-open \
+          LLVM=1 \
+          ARCH="${ARCH}" \
+          LD=ld.lld \
+          OBJDUMP=llvm-objdump \
+          INSTALL_MOD_PATH=/rootfs/usr \
+          INSTALL_MOD_DIR=extras \
+          INSTALL_MOD_STRIP=1 \
+          modules_install
+
+        make -C /src M=/nvdriver/kernel-open/uvm_bridge \
+          KBUILD_EXTRA_SYMBOLS=/nvdriver/kernel-open/Module.symvers \
+          LLVM=1 \
+          ARCH="${ARCH}" \
+          LD=ld.lld \
+          OBJDUMP=llvm-objdump \
+          INSTALL_MOD_PATH=/rootfs/usr \
+          INSTALL_MOD_DIR=extras \
+          INSTALL_MOD_STRIP=1 \
+          modules_install
+
+        make -C /src M=/nvdriver/kernel-open/modeset_bridge \
+          KBUILD_EXTRA_SYMBOLS=/nvdriver/kernel-open/Module.symvers \
+          LLVM=1 \
+          ARCH="${ARCH}" \
+          LD=ld.lld \
+          OBJDUMP=llvm-objdump \
+          INSTALL_MOD_PATH=/rootfs/usr \
+          INSTALL_MOD_DIR=extras \
+          INSTALL_MOD_STRIP=1 \
+          modules_install
+    test:
+      - |
+        # Ensure module signatures were preserved after stripping.
+        # https://www.kernel.org/doc/html/v4.15/admin-guide/module-signing.html#signed-modules-and-stripping
+        find /rootfs/usr/lib/modules -name '*.ko' -exec grep -FL '~Module signature appended~' {} \+
+      - |
+        fhs-validator /rootfs
+finalize:
+  - from: /rootfs
+    to: /

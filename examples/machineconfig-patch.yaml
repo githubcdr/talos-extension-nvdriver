@@ -1,0 +1,33 @@
+# Talos Machine Config patch to load QuixiAI/nvdriver (nvidia_rs.ko)
+#
+# Apply with:
+#   talosctl patch mc --nodes <node-ip> --patch @examples/machineconfig-patch.yaml
+#
+# Note: Build a Talos installer image that includes this extension (via imager
+# or Image Factory / custom registry) and reference it under machine.install.image.
+machine:
+  install:
+    # Replace with your custom installer image built with the nvdriver extension.
+    image: ghcr.io/<your-org>/talos-installer-nvdriver:v1.15.0
+    extraKernelArgs:
+      # Only needed if running an unsigned out-of-tree module on a stock Talos
+      # kernel with signature enforcement enabled. Not required when built and
+      # signed alongside a custom kernel via siderolabs/pkgs.
+      - module.sig_enforce=0
+  kernel:
+    modules:
+      - name: nvidia_rs
+        parameters:
+          - pci_target=*
+          - runtime_engines=1
+          # Optional GV100 / Tesla V100 tuning (defaults shown):
+          # - v100_hbm_ndiv=82
+          # - v100_p0_gpc_ndiv=190
+          # Optional unlocks / GSP ABI:
+          # - enable_resizable_bar=1
+          # - dyn_bar1_p2p=1
+          # - unpriv_profiling=1
+          # - gsp_abi=620
+      # Optional companion bridges (enable when pairing with stock nvidia-uvm / nvidia-modeset):
+      - name: nvidia_rs_uvm_bridge
+      - name: nvidia_rs_modeset_bridge

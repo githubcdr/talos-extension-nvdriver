@@ -1,0 +1,11 @@
+version: v1alpha1
+metadata:
+  name: nvdriver
+  version: "{{ .VERSION }}"
+  author: QuixiAI / Community
+  description: |
+    [{{ .TIER }}] This system extension provides the QuixiAI nvdriver (nvidia_rs.ko)
+    clean-room Rust Linux kernel driver for NVIDIA GPUs built against a specific Talos version.
+  compatibility:
+    talos:
+      version: ">= v1.9.0"
