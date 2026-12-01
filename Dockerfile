@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.29
 #
 # Standalone multi-stage Dockerfile that compiles QuixiAI/nvdriver
 # (nvidia_rs.ko + optional UVM/modeset bridges) against the exact Talos Linux
