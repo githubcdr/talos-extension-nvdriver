@@ -307,6 +307,7 @@ jobs:
           fi
 
           gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
             "${PRERELEASE_FLAG[@]}" \
             --title "${GITHUB_REF_NAME}" \
             --notes-file /tmp/release-notes.md
